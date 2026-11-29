@@ -39,53 +39,29 @@ ymax = mod_db.max() + 3
 ymin = ymax - 100                            # misma escala vertical en todos los paneles
 
 zooms = [
-    ("Espectro completo",              0,     fs / 2),
-    ("Zoom: L+R, piloto y L-R inferior", 0,     38e3),
-    ("Zoom: alrededor de 57 kHz (RDS)", 50e3,  65e3),
+    ("Espectro completo",          "completo", 0,      fs / 2),
+    ("Zoom: L+R y piloto",         "lr_suma",  0,      20e3),
+    ("Zoom: L-R",                  "lr_resta", 20e3,   55e3),
+    ("Zoom: datos de la emisora",  "rds",      53e3,   65e3),
 ]
-referencias = [19e3, 38e3, 57e3] #Hz
+referencias = [19e3, 38e3, 57e3]
 
-fig, axs = plt.subplots(3, 1, figsize=(10, 10), constrained_layout=True)
-for ax, (titulo, f1, f2) in zip(axs, zooms):
+#Graficos-------------------------------------------------------------------------
+
+for titulo, nombre, f1, f2 in zooms:
+    fig, ax = plt.subplots(figsize=(9, 4))
     ax.plot(f_pos, mod_db, linewidth=0.7)
     for fr in referencias:
         if f1 <= fr <= f2:
             ax.axvline(fr, color="r", linestyle=":", alpha=0.6)
     ax.set_xlim(f1, f2)
-    ax.set_ylim(ymin, ymax)
+    ax.set_ylim(ymin, ymax)               # misma escala vertical en los cuatro
     ax.set_title(titulo, fontsize=10)
     ax.set_xlabel("Frecuencia [Hz]")
     ax.set_ylabel("Magnitud [dB]")
     ax.grid(True, linestyle=":", alpha=0.7)
-fig.savefig(os.path.join(DIR_SALIDA, "4_2_espectro_multiplex.png"), dpi=300)
-plt.close(fig)
-
-# Niveles de los picos para identificar componentes
-def pico_en_banda(f, y_db, f1, f2):
-    m = (f >= f1) & (f <= f2)
-    i = np.argmax(y_db[m])
-    return f[m][i], y_db[m][i]
-
-f_p, a_p = pico_en_banda(f_pos, mod_db, 18e3, 20e3)
-print(f"Piloto: {f_p:.1f} Hz, {a_p:.1f} dB")
-f_r, a_r = pico_en_banda(f_pos, mod_db, 56e3, 58e3)
-print(f"Zona 57 kHz: pico en {f_r:.1f} Hz, {a_r:.1f} dB")
-
-#Espectrograma-------------------------------------------------------------------------
-x_esp = x if T_MAX_ESPEC is None else x[: int(T_MAX_ESPEC * fs)]
-f_s, t_s, S_db = utils.espectrograma_db(x_esp, fs, ventana_ms=40)   # ~25 Hz de resolución
-vmax = float(S_db.max())
-vmin = vmax - 90.0
-
-fig, axs = plt.subplots(2, 1, figsize=(10, 8), constrained_layout=True)
-pcm = utils.dibujar_espectrograma_ax(
-    axs[0], f_s, t_s, S_db, titulo="Espectrograma completo (ventana de 40 ms)",
-    fmin=0, fmax=fs / 2, vmin=vmin, vmax=vmax, shading="auto",
-)
-utils.dibujar_espectrograma_ax(
-    axs[1], f_s, t_s, S_db, titulo="Zoom: 15 a 60 kHz",
-    fmin=15e3, fmax=60e3, vmin=vmin, vmax=vmax, shading="auto",
-)
-fig.colorbar(pcm, ax=axs, label="Potencia [dB]")
-fig.savefig(os.path.join(DIR_SALIDA, "4_2_espectrograma_multiplex.png"), dpi=300)
+    fig.tight_layout()
+    fig.savefig(os.path.join(DIR_SALIDA, f"4_2_espectro_{nombre}.png"),
+                dpi=300, bbox_inches="tight")
+    plt.close(fig)
 plt.close(fig)
