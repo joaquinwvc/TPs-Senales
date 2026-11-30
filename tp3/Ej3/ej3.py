@@ -1,416 +1,1019 @@
-"""
-Señales y Sistemas - TPE3: Modulación FM
-Ejercicio 3: Demodulación, efecto del ruido, pre-énfasis y de-énfasis
-    3.1 Derivador discreto por polos y ceros H(z) = fs*(1 - z^-1), comparación con ideal y u(t).
-    3.2 Elevación al cuadrado c(t) = u^2(t) en tiempo y espectrograma.
-    3.3 Filtrado pasabajos e(t), raíz del doble, quita de continua y escalado -> m_hat(t).
-    3.4 Gráfico apilado de u(t), c(t), e(t) y m_hat(t) en un tramo de 3 ms (estilo Figura 2).
-    3.5 Comparación con ruido (AM vs FM sin normalizar vs FM normalizada) para varios SNR.
-    3.6 Diseño de pre-énfasis y de-énfasis (1 cero / 1 polo inversos) y repetición con ruido.
-"""
-
 import os
 import sys
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import lfilter
 
+# Rutas del proyecto (asumiendo que este archivo está en .../ej3/)
 DIR_EJ3 = os.path.dirname(os.path.abspath(__file__))
 DIR_TP3 = os.path.dirname(DIR_EJ3)
-for carpeta in (DIR_TP3, os.path.join(DIR_TP3, "e1-ia")):
-    if os.path.isfile(os.path.join(carpeta, "utils_tp3.py")):
-        sys.path.insert(0, carpeta)
-        break
 
+if DIR_TP3 not in sys.path:
+    sys.path.insert(0, DIR_TP3)
+
+# Si tu librería se llama "utils_tp3_2.py", reemplazá el nombre del módulo acá
 from utils_tp3 import (
-    leer_audio,
-    normalizar,
-    guardar_wav,
-    espectrograma_db,
-    dibujar_espectrograma_ax,
-    modular_am,
-    demodular_am,
-    modular_fm,
-    filtro_pasabajos,
+    FS_DEFAULT,
     analizar_sistema_discreto,
     dibujar_polos_ceros_ax,
+    espectrograma,
+    graficar_espectrograma,
+    leer_audio,
+
+    dibujar_espectrograma_ax,
+    espectrograma_db,
+    filtro_pasabajos,
+    guardar_wav,
+    normalizar,
+
+
+    demodular_am,
+    modular_am,
+    modular_fm,
 )
 
-DIR_IMG = os.path.join(DIR_EJ3, "img")
-DIR_AUDIOS = os.path.join(DIR_EJ3, "audios")
 
-FC_FM = 12000.0
-KF_FM = 5000.0
-FC_AM = 8000.0
-MU_AM = 0.8
-F_CORTE_LP = 8000.0
-
-
-# -----------------------------------------------------------------------------
-# Bloques básicos reutilizables del receptor FM y métricas
-# -----------------------------------------------------------------------------
-def aplicar_derivador(s, fs):
-    """Aplica el derivador discreto u[n] = fs * (s[n] - s[n-1])."""
-    b_der = np.array([fs, -fs], dtype=np.float64)
-    a_der = np.array([1.0], dtype=np.float64)
-    u = lfilter(b_der, a_der, s)
-    u[0] = u[1]  # Evita el salto transitorio de la muestra inicial n=0 (s[-1]=0)
-    return u, b_der, a_der
-
-
-def detector_envolvente(x, fs, f_corte=F_CORTE_LP):
-    """Eleva al cuadrado, filtra pasabajos y devuelve e(t) y sqrt(2*e(t))."""
-    c = x ** 2
-    e = filtro_pasabajos(c, fs=fs, f_corte=f_corte)
-    envolvente = np.sqrt(2.0 * np.maximum(e, 0.0))
-    return c, e, envolvente
-
-
-def demodular_fm(s, fs, kf=KF_FM, normalizar_amplitud=False):
+def disenar_derivador(fs=FS_DEFAULT):
     """
-    Demodulador FM completo:
-    - Sin normalizar (Figura 2): q(t) = y1(t)
-    - Con normalización de amplitud (Figura 3): q(t) = y1(t) / y2(t)
+    Derivador discreto por diferencia hacia atrás:
+        u[n] = fs * (s[n] - s[n-1])
+        H(z) = fs * (1 - z^-1) = fs * (z - 1) / z
     """
-    u, _, _ = aplicar_derivador(s, fs)
-    c, e, y1 = detector_envolvente(u, fs)
+    b = np.array([fs, -fs], dtype=np.float64)
+    a = np.array([1.0, 0.0], dtype=np.float64)
+    return b, a
 
-    if normalizar_amplitud:
-        _, _, y2 = detector_envolvente(s, fs)
-        q = y1 / np.maximum(y2, 1e-3)
+
+def graficar_polos_ceros_derivador(b, a, fs, dir_salida):
+    """Grafica y guarda el diagrama de polos y ceros del derivador discreto."""
+    ceros, polos, _, _, _ = analizar_sistema_discreto(b, a, fs=fs)
+
+    fig, ax = plt.subplots(figsize=(5.5, 5.5))
+    dibujar_polos_ceros_ax(
+        ax,
+        ceros,
+        polos,
+        titulo=r"Polos y ceros del derivador $H(z) = f_s(1 - z^{-1})$",
+    )
+    fig.tight_layout()
+    ruta_salida = os.path.join(dir_salida, "ej3_i1_polos_ceros.png")
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def graficar_respuesta_frecuencia_derivador(
+    b, a, fs, dir_salida, fc=12000.0, kf=5000.0
+):
+    """
+    Grafica módulo y fase del derivador discreto superpuestos con los del
+    derivador ideal H_ideal(f) = j * 2 * pi * f (eje de frecuencias en Hz).
+    """
+    _, _, _, f_hz, H = analizar_sistema_discreto(b, a, fs=fs)
+    H_ideal = 1j * 2.0 * np.pi * f_hz
+
+    fig, (ax_mag, ax_fase) = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+
+    # Módulo
+    ax_mag.plot(f_hz, np.abs(H), linewidth=1.8, label=r"Derivador discreto $|H(f)|$")
+    ax_mag.plot(
+        f_hz,
+        np.abs(H_ideal),
+        "--",
+        linewidth=1.5,
+        label=r"Derivador ideal $|H_{\mathrm{ideal}}(f)| = 2\pi f$",
+    )
+    ax_mag.axvspan(
+        fc - kf,
+        fc + kf,
+        color="tab:green",
+        alpha=0.15,
+        label=f"Banda $f_c \\pm k_f$ ({int(fc - kf)}–{int(fc + kf)} Hz)",
+    )
+    ax_mag.axvline(fc, color="tab:green", linestyle=":", linewidth=1.1, alpha=0.8)
+    ax_mag.set_ylabel("Módulo [rad/s]")
+    ax_mag.set_title("Respuesta en frecuencia: derivador discreto vs. derivador ideal")
+    ax_mag.grid(True, linestyle=":", alpha=0.7)
+    ax_mag.legend(loc="upper left", fontsize=8.5)
+
+    # Fase (desde f > 0 para evitar el valor 0° artificial en f = 0 Hz)
+    ax_fase.plot(
+        f_hz[1:],
+        np.angle(H[1:], deg=True),
+        linewidth=1.8,
+        label=r"Derivador discreto $\angle H(f)$",
+    )
+    ax_fase.plot(
+        f_hz[1:],
+        np.angle(H_ideal[1:], deg=True),
+        "--",
+        linewidth=1.5,
+        label=r"Derivador ideal ($+90^\circ$)",
+    )
+    ax_fase.axvspan(fc - kf, fc + kf, color="tab:green", alpha=0.15)
+    ax_fase.axvline(fc, color="tab:green", linestyle=":", linewidth=1.1, alpha=0.8)
+    ax_fase.set_xlabel("Frecuencia [Hz]")
+    ax_fase.set_ylabel("Fase [grados]")
+    ax_fase.set_xlim(0, fs / 2.0)
+    ax_fase.set_ylim(-5, 100)
+    ax_fase.grid(True, linestyle=":", alpha=0.7)
+    ax_fase.legend(loc="lower left", fontsize=8.5)
+
+    fig.tight_layout()
+    ruta_salida = os.path.join(dir_salida, "ej3_i1_respuesta_frecuencia.png")
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def aplicar_derivador_y_graficar_espectrograma(
+    b, a, ruta_wav, dir_salida, fmin=0, fmax=30000
+):
+    """
+    Lee la señal FM, le aplica el derivador discreto para obtener u[n]
+    y guarda el espectrograma de la salida u(t).
+    """
+    fs_wav, data = leer_audio(ruta_wav)
+    s = np.asarray(data, dtype=np.float64)
+    if s.ndim > 1:
+        s = s[:, 0]
+
+    u = lfilter(b, a, s)
+
+    f, t, S = espectrograma(u, fs_wav)
+    ruta_salida = os.path.join(dir_salida, "ej3_i1_espectrograma_u.png")
+    graficar_espectrograma(
+        f,
+        t,
+        S,
+        titulo=r"Espectrograma de la señal derivada $u(t)$ ($f_c = 12$ kHz, $k_f = 5$ kHz)",
+        ruta_archivo=ruta_salida,
+        fmin=fmin,
+        fmax=fmax,
+    )
+    return fs_wav, s, u
+
+def e3_1():
+    dir_graficos = os.path.join(DIR_EJ3, "graficos")
+    os.makedirs(dir_graficos, exist_ok=True)
+    dir_graficos_1 = os.path.join(dir_graficos, "1")
+    os.makedirs(dir_graficos_1, exist_ok=True)
+
+    # Ajustar si el audio del Ej. 1 está en otra subcarpeta (p. ej. "e1/audios") 
+    ruta_fm = os.path.join(DIR_TP3, "ej1", "audios", "voz_fm_fc12kHz_kf5kHz.wav") #la va a buscar dentro de ej1\audios
+
+    # 1. Diseño del derivador
+    b, a = disenar_derivador(fs=FS_DEFAULT)
+
+    # 2. Diagrama de polos y ceros
+    graficar_polos_ceros_derivador(b, a, FS_DEFAULT, dir_graficos_1)
+
+    # 3. Respuesta en frecuencia comparada con el derivador ideal
+    graficar_respuesta_frecuencia_derivador(b, a, FS_DEFAULT, dir_graficos_1)
+
+    # 4. Aplicación del derivador a la señal FM y espectrograma de u(t)
+    fs_wav, s, u = aplicar_derivador_y_graficar_espectrograma(
+        b, a, ruta_fm, dir_graficos_1, fmin=0, fmax=30000
+    )
+
+    return fs_wav, u
+
+#-------------------------------------------------------------------- 2
+def elevar_al_cuadrado(u):
+    """Eleva la señal derivada u(t) al cuadrado: c(t) = u(t)^2."""
+    return np.square(u)
+
+
+def graficar_tiempo_c(c, fs, dir_salida, intervalo=None, nombre_archivo=None):
+    """
+    Grafica c(t) = u(t)^2 en el tiempo.
+    - Si intervalo is None: grafica la señal completa.
+    - Si intervalo = (t_ini, t_fin) en segundos: grafica solo ese tramo (zoom).
+    """
+    t = np.arange(len(c)) / fs
+
+    if intervalo is None:
+        t_plot = t
+        c_plot = c
+        unidad_x = "s"
+        titulo = r"Señal derivada elevada al cuadrado $c(t) = u^2(t)$"
+        linewidth = 0.6
+        archivo = nombre_archivo or "ej3_i2_tiempo_c.png"
     else:
-        q = y1
+        t_ini, t_fin = intervalo
+        if t_ini >= t_fin:
+            raise ValueError("El intervalo debe cumplir t_ini < t_fin.")
 
-    m_hat = (q - np.mean(q)) / (2.0 * np.pi * kf)
-    return m_hat, u, c, e
+        i_ini = max(0, int(round(t_ini * fs)))
+        i_fin = min(len(c), int(round(t_fin * fs)))
+        if i_fin - i_ini < 2:
+            raise ValueError("El intervalo está fuera de la señal o es demasiado corto.")
+
+        t_seg = t[i_ini:i_fin]
+        c_plot = c[i_ini:i_fin]
+
+        # Si el tramo es menor a 0,1 s, pasa el eje horizontal a milisegundos
+        if (t_seg[-1] - t_seg[0]) < 0.1:
+            t_plot = t_seg * 1e3
+            unidad_x = "ms"
+        else:
+            t_plot = t_seg
+            unidad_x = "s"
+
+        titulo = (
+            r"Señal derivada elevada al cuadrado $c(t) = u^2(t)$ "
+            f"({t_seg[0]:.4f} s – {t_seg[-1]:.4f} s)"
+        )
+        linewidth = 1.0
+        archivo = nombre_archivo or "ej3_i2_tiempo_c_zoom.png"
+
+    fig, ax = plt.subplots(figsize=(9, 4))
+    ax.plot(t_plot, c_plot, linewidth=linewidth)
+    ax.set_xlim(t_plot[0], t_plot[-1])
+    ax.ticklabel_format(useOffset=False, axis="x")
+    ax.set_xlabel(f"Tiempo [{unidad_x}]")
+    ax.set_ylabel(r"$c(t)$ [$\mathrm{s}^{-2}$]")
+    ax.set_title(titulo)
+    ax.grid(True, linestyle=":", alpha=0.7)
+
+    fig.tight_layout()
+    ruta_salida = os.path.join(dir_salida, archivo)
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    # plt.show()
+    plt.close(fig)
+
+def graficar_espectrograma_c(c, fs, dir_salida, fmin=0, fmax=48000):
+    """Calcula y guarda el espectrograma de c(t) = u(t)^2."""
+    f, t, S = espectrograma(c, fs)
+    ruta_salida = os.path.join(dir_salida, "ej3_i2_espectrograma_c.png")
+    graficar_espectrograma(
+        f,
+        t,
+        S,
+        titulo=r"Espectrograma de $c(t) = u^2(t)$ ($f_c = 12$ kHz, $k_f = 5$ kHz)",
+        ruta_archivo=ruta_salida,
+        fmin=fmin,
+        fmax=fmax,
+    )
 
 
-def sumar_ruido_snr(senal, snr_db, rng):
-    """Suma ruido gaussiano blanco ajustado a la potencia media de 'senal'."""
-    pot_senal = np.mean(senal ** 2)
-    pot_ruido = pot_senal / (10.0 ** (snr_db / 10.0))
-    ruido = rng.normal(0.0, np.sqrt(pot_ruido), size=len(senal))
-    return senal + ruido
+def e3_2(fs_wav, u):
+    dir_graficos = os.path.join(DIR_EJ3, "graficos")
+    os.makedirs(dir_graficos, exist_ok=True)
+    dir_graficos_2 = os.path.join(dir_graficos, "2")
+    os.makedirs(dir_graficos_2, exist_ok=True)
+
+    # 1. Elevar u(t) al cuadrado
+    c = elevar_al_cuadrado(u)
+
+    # 2. Gráfico en el tiempo (completa)
+    graficar_tiempo_c(c, fs_wav, dir_graficos_2)
+    graficar_tiempo_c(c, fs_wav, dir_graficos_2, intervalo=(1.515, 1.516), nombre_archivo="ej3_i2_tiempo_c_zoom.png")
+
+    # 3. Espectrograma hasta Nyquist (48 kHz) para ver banda base y 2*fc (24 kHz)
+    graficar_espectrograma_c(c, fs_wav, dir_graficos_2, fmin=0, fmax=48000)
+
+    return c
+
+#-------------------------------------------------------------------- 3
+def filtrar_pasabajos_c(c, fs=FS_DEFAULT, f_corte=8000, orden=8):
+    """
+    Aplica un filtro pasabajos Butterworth de fase cero a c(t) = u(t)^2
+    para conservar la componente lenta e(t) ≈ A(t)^2 / 2 y eliminar la
+    componente en torno a 2*fc.
+    """
+    return filtro_pasabajos(c, fs=fs, f_corte=f_corte, orden=orden)
 
 
-def medir_snr_salida(m_ref, m_est, fs):
-    """Mide la relación señal a error [dB] sobre el tramo de habla [0.9, 7.4] s."""
-    sl = slice(int(0.9 * fs), int(7.4 * fs))
-    r = m_ref[sl]
-    y = m_est[sl]
-    ganancia = np.dot(r, y) / np.dot(r, r)
-    error = y - ganancia * r
-    return 10.0 * np.log10(np.mean((ganancia * r) ** 2) / np.mean(error ** 2))
+def recuperar_mensaje(e, kf=5000.0, fc=12000.0, quitar_continua_media=True):
+    """
+    Obtiene m_hat(t) a partir de la salida del pasabajos e(t):
+    1. Calcula la raíz cuadrada del doble de e(t) (protegiendo contra
+       mínimos valores negativos por rizado del filtro).
+    2. Resta la componente continua (media real o valor teórico 2*pi*fc).
+    3. Escala dividiendo por 2*pi*kf.
+    """
+    envolvente = np.sqrt(np.maximum(2.0 * e, 0.0))
+
+    if quitar_continua_media:
+        sin_continua = envolvente - np.mean(envolvente)
+    else:
+        sin_continua = envolvente - 2.0 * np.pi * fc
+
+    m_hat = sin_continua / (2.0 * np.pi * kf)
+    return m_hat
 
 
-def guardar_espectrograma_indiv(f, t, S_db, titulo, ruta, fmax, duracion, vmin=None, vmax=None):
-    """Guarda un espectrograma individual creando su carpeta si no existe."""
-    os.makedirs(os.path.dirname(ruta), exist_ok=True)
-    fig, ax = plt.subplots(figsize=(5.6, 3.5))
+def cargar_mensaje_original(ruta_m):
+    """Lee el audio original de voz m(t), lo pasa a mono y lo normaliza a max|m| = 1."""
+    fs_m, data = leer_audio(ruta_m)
+    m = np.asarray(data, dtype=np.float64)
+    if m.ndim > 1:
+        m = m[:, 0]
+    m = normalizar(m)
+    return fs_m, m
+
+
+def graficar_comparacion_tiempo(
+    m,
+    m_hat,
+    fs,
+    dir_salida,
+    intervalo=None,
+    superpuestas=False,
+    nombre_archivo=None,
+):
+    """
+    Compara m(t) y m_hat(t) en el tiempo con la misma escala vertical.
+    - Si intervalo is None: grafica la señal completa.
+    - Si intervalo = (t_ini, t_fin) en segundos: grafica solo ese tramo (zoom).
+    - Si superpuestas=False: grafica en dos paneles apilados con igual escala.
+    - Si superpuestas=True: grafica ambas curvas superpuestas en un mismo eje.
+    """
+    n = min(len(m), len(m_hat))
+    m_seg = m[:n]
+    m_hat_seg = m_hat[:n]
+    t = np.arange(n) / fs
+
+    if intervalo is None:
+        t_plot = t
+        unidad_x = "s"
+        sufijo_titulo = ""
+        linewidth = 0.7
+        archivo = nombre_archivo or "ej3_i3_comparacion_tiempo.png"
+    else:
+        t_ini, t_fin = intervalo
+        if t_ini >= t_fin:
+            raise ValueError("El intervalo debe cumplir t_ini < t_fin.")
+
+        i_ini = max(0, int(round(t_ini * fs)))
+        i_fin = min(n, int(round(t_fin * fs)))
+        if i_fin - i_ini < 2:
+            raise ValueError("El intervalo está fuera de la señal o es demasiado corto.")
+
+        t_seg = t[i_ini:i_fin]
+        m_seg = m_seg[i_ini:i_fin]
+        m_hat_seg = m_hat_seg[i_ini:i_fin]
+
+        if (t_seg[-1] - t_seg[0]) < 0.1:
+            t_plot = t_seg * 1e3
+            unidad_x = "ms"
+        else:
+            t_plot = t_seg
+            unidad_x = "s"
+
+        sufijo_titulo = f" ({t_seg[0]:.4f} s – {t_seg[-1]:.4f} s)"
+        linewidth = 1.2
+        archivo = nombre_archivo or "ej3_i3_comparacion_tiempo_zoom.png"
+
+    y_max = 1.05 * max(float(np.max(np.abs(m_seg))), float(np.max(np.abs(m_hat_seg))), 1e-12)
+
+    if superpuestas:
+        fig, ax = plt.subplots(figsize=(9, 4))
+        ax.plot(t_plot, m_seg, linewidth=linewidth, label=r"Original $m(t)$")
+        ax.plot(
+            t_plot,
+            m_hat_seg,
+            "--",
+            linewidth=linewidth,
+            alpha=0.85,
+            label=r"Demodulada $\hat{m}(t)$",
+        )
+        ax.set_xlim(t_plot[0], t_plot[-1])
+        ax.set_ylim(-y_max, y_max)
+        ax.ticklabel_format(useOffset=False, axis="x")
+        ax.set_xlabel(f"Tiempo [{unidad_x}]")
+        ax.set_ylabel("Amplitud [u.a.]")
+        ax.set_title(
+            r"Comparación temporal entre $m(t)$ y $\hat{m}(t)$" + sufijo_titulo
+        )
+        ax.grid(True, linestyle=":", alpha=0.7)
+        ax.legend(loc="upper right", fontsize=8.5)
+    else:
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 6), sharex=True, sharey=True)
+
+        ax1.plot(t_plot, m_seg, linewidth=linewidth, color="tab:blue")
+        ax1.set_ylim(-y_max, y_max)
+        ax1.set_ylabel(r"$m(t)$ [u.a.]")
+        ax1.set_title(r"Mensaje original $m(t)$" + sufijo_titulo)
+        ax1.grid(True, linestyle=":", alpha=0.7)
+
+        ax2.plot(t_plot, m_hat_seg, linewidth=linewidth, color="tab:orange")
+        ax2.set_xlim(t_plot[0], t_plot[-1])
+        ax2.set_ylim(-y_max, y_max)
+        ax2.ticklabel_format(useOffset=False, axis="x")
+        ax2.set_xlabel(f"Tiempo [{unidad_x}]")
+        ax2.set_ylabel(r"$\hat{m}(t)$ [u.a.]")
+        ax2.set_title(r"Mensaje demodulado $\hat{m}(t)$" + sufijo_titulo)
+        ax2.grid(True, linestyle=":", alpha=0.7)
+
+    fig.tight_layout()
+    ruta_salida = os.path.join(dir_salida, archivo)
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def graficar_comparacion_espectrogramas(m, m_hat, fs, dir_salida, fmin=0, fmax=8000):
+    """
+    Grafica los espectrogramas de m(t) y m_hat(t) uno al lado del otro
+    compartiendo la misma escala de frecuencia y potencia [dB].
+    """
+    n = min(len(m), len(m_hat))
+    f_m, t_m, S_m_db = espectrograma_db(m[:n], fs)
+    f_hat, t_hat, S_hat_db = espectrograma_db(m_hat[:n], fs)
+
+    vmax = max(float(np.max(S_m_db)), float(np.max(S_hat_db)))
+    vmin = vmax - 80.0
+
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2, figsize=(12, 4.5), sharey=True, constrained_layout=True
+    )
+    dibujar_espectrograma_ax(
+        ax1,
+        f_m,
+        t_m,
+        S_m_db,
+        titulo=r"Espectrograma de $m(t)$ (original)",
+        fmin=fmin,
+        fmax=fmax,
+        vmin=vmin,
+        vmax=vmax,
+    )
     pcm = dibujar_espectrograma_ax(
-        ax, f, t, S_db, titulo=titulo,
-        fmin=0.0, fmax=fmax, t_min=0.0, t_max=duracion, vmin=vmin, vmax=vmax,
+        ax2,
+        f_hat,
+        t_hat,
+        S_hat_db,
+        titulo=r"Espectrograma de $\hat{m}(t)$ (demodulada)",
+        fmin=fmin,
+        fmax=fmax,
+        vmin=vmin,
+        vmax=vmax,
     )
-    fig.colorbar(pcm, ax=ax, label="Potencia [dB]")
-    fig.tight_layout()
-    fig.savefig(ruta, dpi=300, bbox_inches="tight")
+    ax2.set_ylabel("")
+    fig.colorbar(pcm, ax=[ax1, ax2], label="Potencia [dB]")
+
+    ruta_salida = os.path.join(dir_salida, "ej3_i3_comparacion_espectrogramas.png")
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
 
-# -----------------------------------------------------------------------------
-# Incisos 3.1 a 3.4: Demodulación paso a paso sin ruido
-# -----------------------------------------------------------------------------
-def incisos_3_1_a_3_4(m, s_fm, fs):
-    duracion = len(m) / fs
-    m_hat, u, c, e = demodular_fm(s_fm, fs, kf=KF_FM, normalizar_amplitud=False)
-    _, b_der, a_der = aplicar_derivador(s_fm[:2], fs)
+def e3_3(fs_wav, c, fc=12000.0, kf=5000.0, f_corte=8000):
+    dir_graficos = os.path.join(DIR_EJ3, "graficos")
+    os.makedirs(dir_graficos, exist_ok=True)
+    dir_graficos_3 = os.path.join(dir_graficos, "3")
+    os.makedirs(dir_graficos_3, exist_ok=True)
 
-    # --- 3.1: Polos y ceros, respuesta en frecuencia vs ideal, y espectrograma de u(t) ---
-    carp_1 = os.path.join(DIR_IMG, "1")
-    os.makedirs(carp_1, exist_ok=True)
-    ceros, polos, _, f_hz, H = analizar_sistema_discreto(b_der, a_der, fs=fs)
+    dir_audios = os.path.join(DIR_EJ3, "audios")
+    os.makedirs(dir_audios, exist_ok=True)
 
-    fig, ax = plt.subplots(figsize=(4.4, 4.0))
-    dibujar_polos_ceros_ax(ax, ceros, polos, titulo=r"Derivador $H(z) = f_s(1 - z^{-1})$")
-    fig.tight_layout()
-    fig.savefig(os.path.join(carp_1, "3_1_polos_ceros_derivador.png"), dpi=300, bbox_inches="tight")
-    plt.close(fig)
+    # Ajustar la ruta al archivo WAV de la voz original m(t) usada en el Ej. 1
+    ruta_m = os.path.join(DIR_TP3, "ej1", "ejc2.wav")
 
-    fig, ax = plt.subplots(figsize=(5.6, 3.5))
-    ax.plot(f_hz, np.abs(H), color="tab:blue", linewidth=1.6, label=r"Discreto $|H(e^{j2\pi f/f_s})|$")
-    ax.plot(f_hz, 2.0 * np.pi * f_hz, color="tab:red", linestyle="--", linewidth=1.4, label=r"Ideal $|H_{\mathrm{id}}(f)| = 2\pi f$")
-    ax.axvspan(7000.0, 17000.0, color="tab:green", alpha=0.15, label="Banda voz FM (7–17 kHz)")
-    ax.set_xlim(0.0, fs / 2.0)
-    ax.set_xlabel("Frecuencia [Hz]")
-    ax.set_ylabel("Magnitud $|H(f)|$")
-    ax.set_title("Respuesta en frecuencia del derivador", fontsize=10.5)
+    # 1. Filtrado pasabajos de c(t) -> e(t)
+    e = filtrar_pasabajos_c(c, fs=fs_wav, f_corte=f_corte)
+
+    # 2. Raíz cuadrada del doble, resta de continua y escalado -> m_hat(t)
+    m_hat = recuperar_mensaje(e, kf=kf, fc=fc)
+
+    # 3. Guardar m_hat(t) en WAV para comparar escuchándola con m(t)
+    ruta_m_hat = os.path.join(dir_audios, "3_3_m_hat.wav")
+    guardar_wav(ruta_m_hat, fs_wav, m_hat, escala=0.9)
+
+    # 4. Cargar mensaje original m(t) y verificar frecuencia de muestreo
+    fs_m, m = cargar_mensaje_original(ruta_m)
+    if fs_m != fs_wav:
+        raise ValueError(
+            f"Las frecuencias de muestreo no coinciden: fs_m={fs_m} Hz vs fs_wav={fs_wav} Hz."
+        )
+
+    ruta_m_ = os.path.join(dir_audios, "3_3_m.wav")
+    guardar_wav(ruta_m_, fs_wav, m, escala=0.9)
+
+
+    # 5. Comparación en el tiempo (completa en paneles y zoom superpuesto)
+    graficar_comparacion_tiempo(
+        m,
+        m_hat,
+        fs_wav,
+        dir_graficos_3,
+        superpuestas=False,
+        nombre_archivo="ej3_i3_comparacion_tiempo.png",
+    )
+    graficar_comparacion_tiempo(
+        m,
+        m_hat,
+        fs_wav,
+        dir_graficos_3,
+        intervalo=(1.50, 1.53),
+        superpuestas=True,
+        nombre_archivo="ej3_i3_comparacion_tiempo_zoom.png",
+    )
+
+    # 6. Comparación en el espectrograma (misma escala de frecuencia y potencia)
+    graficar_comparacion_espectrogramas(m, m_hat, fs_wav, dir_graficos_3, fmin=0, fmax=8000)
+
+    return e, m_hat
+
+#-------------------------------------------------------------------- 4
+def graficar_tramo_senal(
+    senal,
+    fs,
+    intervalo,
+    dir_salida,
+    nombre_archivo,
+    ylabel,
+    titulo="",
+    color="tab:blue",
+    linewidth=1.0,
+    mostrar_eje_x=True,
+    linea_cero=True,
+):
+    """
+    Grafica un tramo corto de cualquier señal en el intervalo (t_ini, t_fin) [s]
+    y guarda la figura individual lista para apilar en el informe.
+    """
+    t_ini, t_fin = intervalo
+    if t_ini >= t_fin:
+        raise ValueError("El intervalo debe cumplir t_ini < t_fin.")
+
+    i_ini = max(0, int(round(t_ini * fs)))
+    i_fin = min(len(senal), int(round(t_fin * fs)))
+    if i_fin - i_ini < 2:
+        raise ValueError("El intervalo está fuera de la señal o es demasiado corto.")
+
+    t_seg = np.arange(i_ini, i_fin) / fs
+    y_seg = np.asarray(senal[i_ini:i_fin], dtype=np.float64)
+
+    # Si el tramo es menor a 0,1 s, pasa el eje horizontal a milisegundos
+    if (t_seg[-1] - t_seg[0]) < 0.1:
+        t_plot = t_seg * 1e3
+        unidad_x = "ms"
+    else:
+        t_plot = t_seg
+        unidad_x = "s"
+
+    fig, ax = plt.subplots(figsize=(9, 2.8))
+    if linea_cero:
+        ax.axhline(0.0, color="gray", linewidth=0.7, alpha=0.5)
+
+    ax.plot(t_plot, y_seg, linewidth=linewidth, color=color)
+    ax.set_xlim(t_plot[0], t_plot[-1])
+    ax.ticklabel_format(useOffset=False, axis="x")
+    ax.set_ylabel(ylabel)
+
+    if mostrar_eje_x:
+        ax.set_xlabel(f"Tiempo [{unidad_x}]")
+    else:
+        ax.tick_params(axis="x", labelbottom=False)
+
+    if titulo:
+        ax.set_title(titulo, fontsize=10.5)
+
     ax.grid(True, linestyle=":", alpha=0.7)
-    ax.legend(loc="upper left", fontsize=8.5)
+
     fig.tight_layout()
-    fig.savefig(os.path.join(carp_1, "3_1_respuesta_derivador.png"), dpi=300, bbox_inches="tight")
+    ruta_salida = os.path.join(dir_salida, nombre_archivo)
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
     plt.close(fig)
 
-    f_u, t_u, S_u = espectrograma_db(u, fs, ventana_ms=40.0)
-    guardar_espectrograma_indiv(
-        f_u, t_u, S_u,
-        titulo=r"Espectrograma de $u(t)$ (salida del derivador)",
-        ruta=os.path.join(carp_1, "3_1_espectrograma_u.png"),
-        fmax=25000.0, duracion=duracion,
-    )
-    print(f"[3.1] Gráficos del derivador guardados en: {carp_1}")
 
-    # --- 3.2: Señal al cuadrado c(t) en tiempo y espectrograma ---
-    carp_2 = os.path.join(DIR_IMG, "2")
-    os.makedirs(carp_2, exist_ok=True)
-    t_vec = np.arange(len(c)) / fs
+def e3_4(fs_wav, u, c, e, m_hat, intervalo=(1.515, 1.520)):
+    dir_graficos = os.path.join(DIR_EJ3, "graficos")
+    os.makedirs(dir_graficos, exist_ok=True)
+    dir_graficos_4 = os.path.join(dir_graficos, "4")
+    os.makedirs(dir_graficos_4, exist_ok=True)
 
-    fig, ax = plt.subplots(figsize=(5.6, 3.5))
-    ax.plot(t_vec, c, color="tab:purple", linewidth=0.5)
-    ax.set_xlim(0.0, duracion)
-    ax.set_xlabel("Tiempo [s]")
-    ax.set_ylabel("Amplitud $c(t) = u^2(t)$")
-    ax.set_title("Señal elevada al cuadrado $c(t)$", fontsize=10.5)
-    ax.grid(True, linestyle=":", alpha=0.7)
-    fig.tight_layout()
-    fig.savefig(os.path.join(carp_2, "3_2_tiempo_c.png"), dpi=300, bbox_inches="tight")
-    plt.close(fig)
+    t_ini, t_fin = intervalo
+    rango_txt = f"({t_ini * 1e3:.2f} ms – {t_fin * 1e3:.2f} ms)"
 
-    f_c, t_c, S_c = espectrograma_db(c, fs, ventana_ms=40.0)
-    guardar_espectrograma_indiv(
-        f_c, t_c, S_c,
-        titulo=r"Espectrograma de $c(t) = u^2(t)$",
-        ruta=os.path.join(carp_2, "3_2_espectrograma_c.png"),
-        fmax=fs / 2.0, duracion=duracion,
-    )
-    print(f"[3.2] Gráficos de c(t) guardados en: {carp_2}")
-
-    # --- 3.3: Comparación de m_hat(t) con m(t) y guardado WAV ---
-    carp_3 = os.path.join(DIR_IMG, "3")
-    os.makedirs(carp_3, exist_ok=True)
-    guardar_wav(os.path.join(DIR_AUDIOS, "3_3_m_original.wav"), fs, m, escala=0.9)
-    guardar_wav(os.path.join(DIR_AUDIOS, "3_3_m_hat_fm.wav"), fs, m_hat, escala=0.9, normalizar_previo=True)
-
-    fig, ax = plt.subplots(figsize=(5.8, 3.5))
-    ax.plot(t_vec, m, color="tab:blue", linewidth=1.3, label=r"$m(t)$ original")
-    ax.plot(t_vec, m_hat, color="tab:orange", linestyle="--", linewidth=1.2, label=r"$\hat{m}(t)$ recuperada")
-    ax.set_xlim(1.490, 1.515)  # Tramo de 25 ms con voz clara
-    ax.set_ylim(-1.05, 1.05)
-    ax.set_xlabel("Tiempo [s]")
-    ax.set_ylabel("Amplitud")
-    ax.set_title(r"Comparación temporal entre $m(t)$ y $\hat{m}(t)$", fontsize=10.5)
-    ax.grid(True, linestyle=":", alpha=0.7)
-    ax.legend(loc="upper right", fontsize=8.5)
-    fig.tight_layout()
-    fig.savefig(os.path.join(carp_3, "3_3_comparacion_tiempo.png"), dpi=300, bbox_inches="tight")
-    plt.close(fig)
-
-    f_m, t_m, S_m = espectrograma_db(m, fs, ventana_ms=40.0)
-    f_mh, t_mh, S_mh = espectrograma_db(m_hat, fs, ventana_ms=40.0)
-    vmax_3 = max(float(np.max(S_m)), float(np.max(S_mh)))
-    vmin_3 = vmax_3 - 80.0
-
-    guardar_espectrograma_indiv(
-        f_m, t_m, S_m, titulo=r"Espectrograma de $m(t)$ original",
-        ruta=os.path.join(carp_3, "3_3_espectrograma_m_original.png"),
-        fmax=8000.0, duracion=duracion, vmin=vmin_3, vmax=vmax_3,
-    )
-    guardar_espectrograma_indiv(
-        f_mh, t_mh, S_mh, titulo=r"Espectrograma de $\hat{m}(t)$ recuperada",
-        ruta=os.path.join(carp_3, "3_3_espectrograma_m_hat.png"),
-        fmax=8000.0, duracion=duracion, vmin=vmin_3, vmax=vmax_3,
-    )
-    snr_limpio = medir_snr_salida(m, m_hat, fs)
-    print(f"[3.3] Señal recuperada (SNR sin ruido = {snr_limpio:.1f} dB). Archivos en: {carp_3}")
-
-    # --- 3.4: Tramo corto de 3 ms con u(t), c(t), e(t) y m_hat(t) apilados ---
-    carp_4 = os.path.join(DIR_IMG, "4")
-    os.makedirs(carp_4, exist_ok=True)
-    t_ini, t_fin = 1.4995, 1.5025
-    mask_t = (t_vec >= t_ini) & (t_vec <= t_fin)
-    t_ms = (t_vec[mask_t] - t_ini) * 1e3  # Eje en milisegundos desde el inicio del recorte
-
-    fig, ejes = plt.subplots(4, 1, figsize=(7.5, 5.8), sharex=True)
-    etapas = [
-        (u[mask_t], r"$u(t)$", "Salida del derivador $u(t)$", "tab:blue"),
-        (c[mask_t], r"$c(t)$", "Señal elevada al cuadrado $c(t) = u^2(t)$", "tab:purple"),
-        (e[mask_t], r"$e(t)$", "Salida del filtro pasabajos $e(t)$", "tab:green"),
-        (m_hat[mask_t], r"$\hat{m}(t)$", r"Mensaje recuperado $\hat{m}(t)$", "tab:orange"),
+    senales = [
+        (
+            u,
+            "ej3_i4_tramo_u.png",
+            r"$u(t)$ [$\mathrm{s}^{-1}$]",
+            rf"Salida del derivador $u(t)$ {rango_txt}",
+            "tab:blue",
+        ),
+        (
+            c,
+            "ej3_i4_tramo_c.png",
+            r"$c(t)$ [$\mathrm{s}^{-2}$]",
+            rf"Señal elevada al cuadrado $c(t) = u^2(t)$ {rango_txt}",
+            "tab:orange",
+        ),
+        (
+            e,
+            "ej3_i4_tramo_e.png",
+            r"$e(t)$ [$\mathrm{s}^{-2}$]",
+            rf"Salida del pasabajos $e(t)$ {rango_txt}",
+            "tab:green",
+        ),
+        (
+            m_hat,
+            "ej3_i4_tramo_m_hat.png",
+            r"$\hat{m}(t)$ [u.a.]",
+            rf"Mensaje recuperado $\hat{{m}}(t)$ {rango_txt}",
+            "tab:red",
+        ),
     ]
-    for idx, (senal_tramo, ylabel, subtitulo, color) in enumerate(etapas):
-        ejes[idx].plot(t_ms, senal_tramo, color=color, linewidth=1.2)
-        if idx == 3:
-            ejes[idx].plot(t_ms, m[mask_t], color="k", linestyle=":", linewidth=1.1, label=r"$m(t)$ original")
-            ejes[idx].legend(loc="lower right", fontsize=8)
-        ejes[idx].set_ylabel(ylabel)
-        ejes[idx].set_title(subtitulo, fontsize=9.5)
-        ejes[idx].grid(True, linestyle=":", alpha=0.7)
 
-    ejes[-1].set_xlim(0.0, (t_fin - t_ini) * 1e3)
-    ejes[-1].set_xlabel("Tiempo en el recorte [ms] (desde $t = 1{,}4995\\,$s)")
-    fig.tight_layout()
-    fig.savefig(os.path.join(carp_4, "3_4_etapas_demodulador.png"), dpi=300, bbox_inches="tight")
-    plt.close(fig)
-    print(f"[3.4] Figura apilada de 3 ms guardada en: {carp_4}")
+    for senal, archivo, ylabel, titulo, color in senales:
+        graficar_tramo_senal(
+            senal,
+            fs_wav,
+            intervalo=intervalo,
+            dir_salida=dir_graficos_4,
+            nombre_archivo=archivo,
+            ylabel=ylabel,
+            titulo=titulo,
+            color=color,
+        )
 
-
-# -----------------------------------------------------------------------------
-# Incisos 3.5 y 3.6: Efecto del ruido, normalización, pre-énfasis y de-énfasis
-# -----------------------------------------------------------------------------
-def disenar_pre_y_de_enfasis(fs, tau=50e-6):
+#-------------------------------------------------------------------- 5
+def sumar_ruido(senal, snr_db, rng=None):
     """
-    Diseña filtros causales inversos de 1 cero / 1 polo con ganancia unitaria en continua:
-        H_pre(z) = (1 - a z^-1) / (1 - a)      [cero en z = a, polo en z = 0]
-        H_de(z)  = (1 - a) / (1 - a z^-1)      [cero en z = 0, polo en z = a]
-    donde a = exp(-1 / (fs * tau)) (~0.812 para tau = 50 us, f_corte ~ 3,18 kHz).
+    Suma ruido blanco gaussiano de media cero a una señal ajustando su
+    varianza para obtener la relación señal a ruido (SNR) indicada en dB.
+    Sirve tanto para la señal FM como para la señal AM.
     """
-    a_polo = float(np.exp(-1.0 / (fs * tau)))
-    b_pre = np.array([1.0 / (1.0 - a_polo), -a_polo / (1.0 - a_polo)])
-    a_pre = np.array([1.0])
+    s = np.asarray(senal, dtype=np.float64)
+    if rng is None:
+        rng = np.random.default_rng()
 
-    b_de = np.array([1.0 - a_polo])
-    a_de = np.array([1.0, -a_polo])
-    return a_polo, b_pre, a_pre, b_de, a_de
+    potencia_senal = np.mean(s ** 2)
+    potencia_ruido = potencia_senal / (10.0 ** (snr_db / 10.0))
+    desvio = np.sqrt(potencia_ruido)
+
+    ruido = rng.normal(0.0, desvio, size=s.shape)
+    return s + ruido
 
 
-def incisos_3_5_y_3_6(m, s_fm, s_am, fs):
-    duracion = len(m) / fs
-    carp_5 = os.path.join(DIR_IMG, "5")
-    carp_6 = os.path.join(DIR_IMG, "6")
-    carp_wav_ruido = os.path.join(DIR_AUDIOS, "ruido")
-    os.makedirs(carp_5, exist_ok=True)
-    os.makedirs(carp_6, exist_ok=True)
+def detector_envolvente(x, fs=FS_DEFAULT, f_corte=8000, orden=8):
+    """
+    Detector de envolvente de dos etapas (Figuras 2 y 3):
+    eleva al cuadrado, filtra pasabajos y calcula la raíz cuadrada del doble.
+    Reutiliza elevar_al_cuadrado (inciso 2) y filtrar_pasabajos_c (inciso 3).
+    """
+    c = elevar_al_cuadrado(x)
+    e = filtrar_pasabajos_c(c, fs=fs, f_corte=f_corte, orden=orden)
+    return np.sqrt(np.maximum(2.0 * e, 0.0))
 
-    # --- Diseño y gráficos de pre-énfasis, de-énfasis y su cascada (3.6) ---
-    a_val, b_pre, a_pre, b_de, a_de = disenar_pre_y_de_enfasis(fs, tau=50e-6)
+
+def demodular_fm(
+    s,
+    fs=FS_DEFAULT,
+    fc=12000.0,
+    kf=5000.0,
+    f_corte=8000,
+    orden=8,
+    normalizar_amplitud=False,
+):
+    """
+    Demodula una señal FM reutilizando los bloques de los incisos 1, 2 y 3:
+    - normalizar_amplitud=False: demodulador de la Figura 2.
+    - normalizar_amplitud=True: demodulador con normalización de la Figura 3
+      (divide la envolvente de la derivada por la envolvente de la señal recibida).
+    """
+    b, a = disenar_derivador(fs=fs)
+    u = lfilter(b, a, s)
+
+    if not normalizar_amplitud:
+        c = elevar_al_cuadrado(u)
+        e = filtrar_pasabajos_c(c, fs=fs, f_corte=f_corte, orden=orden)
+        return recuperar_mensaje(e, kf=kf, fc=fc, quitar_continua_media=True)
+
+    # Figura 3: y1(t) ≈ A(t) * 2*pi*f_i(t), y2(t) ≈ A(t) => q(t) = y1 / y2 ≈ 2*pi*f_i(t)
+    y1 = detector_envolvente(u, fs=fs, f_corte=f_corte, orden=orden)
+    y2 = detector_envolvente(s, fs=fs, f_corte=f_corte, orden=orden)
+
+    q = y1 / np.maximum(y2, 1e-12)
+    sin_continua = q - np.mean(q)
+    return sin_continua / (2.0 * np.pi * kf)
+
+
+def e3_5(
+    snrs_db=(30, 20, 10, 5, 0),
+    fc_fm=12000.0,
+    kf_fm=5000.0,
+    fc_am=8000.0,
+    mu_am=0.8,
+    f_corte=8000,
+    semilla=42,
+):
+    """
+    Suma ruido con distintas SNR a las señales FM y AM antes del demodulador,
+    demodula AM, FM sin normalización (Fig. 2) y FM con normalización (Fig. 3),
+    y guarda únicamente los archivos WAV resultantes en ej3/audios/5/.
+    """
+    dir_audios_5 = os.path.join(DIR_EJ3, "audios", "5")
+    os.makedirs(dir_audios_5, exist_ok=True)
+
+    ruta_fm = os.path.join(DIR_TP3, "ej1", "audios", "voz_fm_fc12kHz_kf5kHz.wav")
+    ruta_m = os.path.join(DIR_TP3, "ej1", "ejc2.wav")
+
+    # 1. Cargar señal FM del Ej. 1 (fc = 12 kHz, kf = 5 kHz)
+    fs_fm, data_fm = leer_audio(ruta_fm)
+    s_fm = np.asarray(data_fm, dtype=np.float64)
+    if s_fm.ndim > 1:
+        s_fm = s_fm[:, 0]
+
+    # 2. Cargar mensaje original m(t) y generar la señal AM del TPE2 (fc = 8 kHz, mu = 0.8)
+    fs_m, m = cargar_mensaje_original(ruta_m)
+    if fs_m != fs_fm:
+        raise ValueError(
+            f"Las frecuencias de muestreo no coinciden: fs_m={fs_m} Hz vs fs_fm={fs_fm} Hz."
+        )
+    s_am = modular_am(m, fc=fc_am, mu=mu_am, fs=fs_m)
+
+    # 3. Sumar ruido para cada SNR, demodular y guardar los audios WAV
+    rng = np.random.default_rng(semilla)
+
+    for snr_db in snrs_db:
+        etiqueta = f"{snr_db:g}dB"
+
+        s_am_ruido = sumar_ruido(s_am, snr_db, rng=rng)
+        s_fm_ruido = sumar_ruido(s_fm, snr_db, rng=rng)
+
+        m_hat_am = demodular_am(
+            s_am_ruido, fc=fc_am, mu=mu_am, fs=fs_m, f_corte=f_corte
+        )
+        m_hat_fm_sin_norm = demodular_fm(
+            s_fm_ruido,
+            fs=fs_fm,
+            fc=fc_fm,
+            kf=kf_fm,
+            f_corte=f_corte,
+            normalizar_amplitud=False,
+        )
+        m_hat_fm_con_norm = demodular_fm(
+            s_fm_ruido,
+            fs=fs_fm,
+            fc=fc_fm,
+            kf=kf_fm,
+            f_corte=f_corte,
+            normalizar_amplitud=True,
+        )
+
+        guardar_wav(
+            os.path.join(dir_audios_5, f"3_5_am_snr{etiqueta}.wav"),
+            fs_m,
+            m_hat_am,
+            escala=0.9,
+        )
+        guardar_wav(
+            os.path.join(dir_audios_5, f"3_5_fm_sin_norm_snr{etiqueta}.wav"),
+            fs_fm,
+            m_hat_fm_sin_norm,
+            escala=0.9,
+        )
+        guardar_wav(
+            os.path.join(dir_audios_5, f"3_5_fm_con_norm_snr{etiqueta}.wav"),
+            fs_fm,
+            m_hat_fm_con_norm,
+            escala=0.9,
+        )
+
+    print(f"Audios del inciso 5 guardados en: {dir_audios_5}")  
+
+#-------------------------------------------------------------------- 6
+def disenar_pre_de_enfasis(fs=FS_DEFAULT, tau=75e-6):
+    """
+    Diseña un pre-énfasis (un cero en z = alpha) y su de-énfasis inverso
+    (un polo en z = alpha), normalizados a ganancia unitaria en DC (0 dB):
+        H_pre(z) = (1 - alpha * z^-1) / (1 - alpha)
+        H_de(z)  = (1 - alpha) / (1 - alpha * z^-1)
+    De este modo H_pre(z) * H_de(z) = 1.
+    """
+    alpha = float(np.exp(-1.0 / (fs * tau)))
+
+    b_pre = np.array([1.0, -alpha], dtype=np.float64) / (1.0 - alpha)
+    a_pre = np.array([1.0, 0.0], dtype=np.float64)
+
+    b_de = np.array([1.0 - alpha, 0.0], dtype=np.float64)
+    a_de = np.array([1.0, -alpha], dtype=np.float64)
+
+    return b_pre, a_pre, b_de, a_de, alpha
+
+
+def graficar_polos_ceros_pre_de(b_pre, a_pre, b_de, a_de, fs, alpha, dir_salida):
+    """
+    Grafica los diagramas de polos y ceros del pre-énfasis, del de-énfasis
+    y de la cascada de ambos en tres paneles lado a lado.
+    """
     b_casc = np.convolve(b_pre, b_de)
     a_casc = np.convolve(a_pre, a_de)
 
-    sistemas = [
-        (b_pre, a_pre, rf"Pre-énfasis ($z_0 = {a_val:.3f}$)", "preenfasis"),
-        (b_de, a_de, rf"De-énfasis ($p_0 = {a_val:.3f}$)", "deenfasis"),
-        (b_casc, a_casc, "Cascada Pre-énfasis + De-énfasis", "cascada"),
-    ]
+    z_pre, p_pre, _, _, _ = analizar_sistema_discreto(b_pre, a_pre, fs=fs)
+    z_de, p_de, _, _, _ = analizar_sistema_discreto(b_de, a_de, fs=fs)
+    z_casc, p_casc, _, _, _ = analizar_sistema_discreto(b_casc, a_casc, fs=fs)
 
-    for b_sis, a_sis, titulo_sis, sufijo in sistemas:
-        ceros, polos, _, f_hz, H = analizar_sistema_discreto(b_sis, a_sis, fs=fs)
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.5))
+    dibujar_polos_ceros_ax(
+        axes[0], z_pre, p_pre, titulo=rf"Pre-énfasis ($\alpha = {alpha:.3f}$)"
+    )
+    dibujar_polos_ceros_ax(
+        axes[1], z_de, p_de, titulo=rf"De-énfasis ($\alpha = {alpha:.3f}$)"
+    )
+    dibujar_polos_ceros_ax(
+        axes[2], z_casc, p_casc, titulo="Cascada (cancelación polo-cero)"
+    )
 
-        fig, ax = plt.subplots(figsize=(4.2, 3.9))
-        dibujar_polos_ceros_ax(ax, ceros, polos, titulo=f"Polos y ceros — {titulo_sis}")
-        fig.tight_layout()
-        fig.savefig(os.path.join(carp_6, f"3_6_pz_{sufijo}.png"), dpi=300, bbox_inches="tight")
-        plt.close(fig)
+    fig.tight_layout()
+    ruta_salida = os.path.join(dir_salida, "ej3_i6_polos_ceros.png")
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
-        fig, ax = plt.subplots(figsize=(5.4, 3.4))
-        mag_db = 20.0 * np.log10(np.abs(H) + 1e-12)
-        ax.plot(f_hz, mag_db, color="tab:blue", linewidth=1.6)
-        ax.set_xlim(0.0, fs / 2.0)
-        ax.set_ylim(-22.0, 22.0)
-        ax.set_xlabel("Frecuencia [Hz]")
-        ax.set_ylabel("Magnitud $|H(f)|$ [dB]")
-        ax.set_title(f"Respuesta en frecuencia — {titulo_sis}", fontsize=10)
-        ax.grid(True, linestyle=":", alpha=0.7)
-        fig.tight_layout()
-        fig.savefig(os.path.join(carp_6, f"3_6_resp_{sufijo}.png"), dpi=300, bbox_inches="tight")
-        plt.close(fig)
 
-    # Señal FM modulada con mensaje pre-enfatizado (Figura 4)
+def graficar_respuesta_frecuencia_pre_de(
+    b_pre, a_pre, b_de, a_de, fs, dir_salida, fmax=None, nombre_archivo=None
+):
+    """
+    Grafica módulo [dB] y fase [grados] del pre-énfasis, del de-énfasis
+    y de la cascada superpuestos en la misma escala.
+    """
+    b_casc = np.convolve(b_pre, b_de)
+    a_casc = np.convolve(a_pre, a_de)
+
+    _, _, _, f_hz, H_pre = analizar_sistema_discreto(b_pre, a_pre, fs=fs)
+    _, _, _, _, H_de = analizar_sistema_discreto(b_de, a_de, fs=fs)
+    _, _, _, _, H_casc = analizar_sistema_discreto(b_casc, a_casc, fs=fs)
+
+    mag_pre = 20.0 * np.log10(np.maximum(np.abs(H_pre), 1e-12))
+    mag_de = 20.0 * np.log10(np.maximum(np.abs(H_de), 1e-12))
+    mag_casc = 20.0 * np.log10(np.maximum(np.abs(H_casc), 1e-12))
+
+    fase_pre = np.angle(H_pre, deg=True)
+    fase_de = np.angle(H_de, deg=True)
+    fase_casc = np.angle(H_casc, deg=True)
+
+    f_lim = fs / 2.0 if fmax is None else fmax
+
+    fig, (ax_mag, ax_fase) = plt.subplots(2, 1, figsize=(9, 6), sharex=True)
+
+    # Módulo en dB
+    ax_mag.plot(f_hz, mag_pre, linewidth=1.8, label=r"Pre-énfasis $|H_{\mathrm{pre}}(f)|$")
+    ax_mag.plot(f_hz, mag_de, linewidth=1.8, label=r"De-énfasis $|H_{\mathrm{de}}(f)|$")
+    ax_mag.plot(
+        f_hz,
+        mag_casc,
+        "--",
+        linewidth=1.6,
+        color="tab:green",
+        label=r"Cascada $|H_{\mathrm{pre}}(f)\,H_{\mathrm{de}}(f)|$",
+    )
+    if f_lim > 8000:
+        ax_mag.axvspan(0, 8000, color="gray", alpha=0.12, label="Banda de voz (0–8 kHz)")
+    ax_mag.set_ylabel("Módulo [dB]")
+    ax_mag.set_title("Respuesta en frecuencia: pre-énfasis, de-énfasis y cascada")
+    ax_mag.grid(True, linestyle=":", alpha=0.7)
+    ax_mag.legend(loc="best", fontsize=8.5)
+
+    # Fase en grados
+    ax_fase.plot(f_hz, fase_pre, linewidth=1.8, label=r"Pre-énfasis $\angle H_{\mathrm{pre}}(f)$")
+    ax_fase.plot(f_hz, fase_de, linewidth=1.8, label=r"De-énfasis $\angle H_{\mathrm{de}}(f)$")
+    ax_fase.plot(
+        f_hz,
+        fase_casc,
+        "--",
+        linewidth=1.6,
+        color="tab:green",
+        label=r"Cascada $\angle H_{\mathrm{casc}}(f)$",
+    )
+    if f_lim > 8000:
+        ax_fase.axvspan(0, 8000, color="gray", alpha=0.12)
+    ax_fase.set_xlabel("Frecuencia [Hz]")
+    ax_fase.set_ylabel("Fase [grados]")
+    ax_fase.set_xlim(0, f_lim)
+    ax_fase.grid(True, linestyle=":", alpha=0.7)
+    ax_fase.legend(loc="best", fontsize=8.5)
+
+    fig.tight_layout()
+    archivo = nombre_archivo or "ej3_i6_respuesta_frecuencia.png"
+    ruta_salida = os.path.join(dir_salida, archivo)
+    fig.savefig(ruta_salida, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def e3_6(
+    snrs_db=(30, 20, 10, 0),
+    tau=75e-6,
+    fc_fm=12000.0,
+    kf_fm=5000.0,
+    f_corte=8000,
+    semilla=42,
+):
+    """
+    Diseña pre-énfasis y de-énfasis de primer orden, grafica sus diagramas
+    de polos/ceros y respuestas en frecuencia, y repite la experiencia del
+    inciso 5 incorporándolos según la Figura 4.
+    """
+    dir_graficos_6 = os.path.join(DIR_EJ3, "graficos", "6")
+    os.makedirs(dir_graficos_6, exist_ok=True)
+
+    dir_audios_6 = os.path.join(DIR_EJ3, "audios", "6")
+    os.makedirs(dir_audios_6, exist_ok=True)
+
+    ruta_m = os.path.join(DIR_TP3, "ej1", "ejc2.wav")
+
+    # 1. Cargar mensaje original m(t)
+    fs_m, m = cargar_mensaje_original(ruta_m)
+
+    # 2. Diseñar pre-énfasis y de-énfasis
+    b_pre, a_pre, b_de, a_de, alpha = disenar_pre_de_enfasis(fs=fs_m, tau=tau)
+
+    # 3. Graficar polos y ceros, y respuesta en frecuencia (completa y zoom en banda de voz)
+    graficar_polos_ceros_pre_de(b_pre, a_pre, b_de, a_de, fs_m, alpha, dir_graficos_6)
+    graficar_respuesta_frecuencia_pre_de(
+        b_pre,
+        a_pre,
+        b_de,
+        a_de,
+        fs_m,
+        dir_graficos_6,
+        fmax=fs_m / 2.0,
+        nombre_archivo="ej3_i6_respuesta_frecuencia.png",
+    )
+    graficar_respuesta_frecuencia_pre_de(
+        b_pre,
+        a_pre,
+        b_de,
+        a_de,
+        fs_m,
+        dir_graficos_6,
+        fmax=8000,
+        nombre_archivo="ej3_i6_respuesta_frecuencia_zoom.png",
+    )
+
+    # 4. Figura 4: m(t) -> Pre-énfasis -> Modulador FM
     m_pre = lfilter(b_pre, a_pre, m)
-    s_fm_pre = modular_fm(m_pre, fc=FC_FM, kf=KF_FM, fs=fs)
 
-    # --- Barrido de relaciones señal a ruido para 3.5 y 3.6 ---
-    niveles_snr = [30, 22, 16]
-    snr_grafico = 22  # Nivel intermedio representativo para comparar espectrogramas
+    # Se mantiene |m_pre_mod| <= 1 para respetar la desviación máxima kf en FM
+    escala_pre = max(1.0, float(np.max(np.abs(m_pre))))
+    m_pre_mod = m_pre / escala_pre
 
-    print("\n" + "=" * 76)
-    print("COMPARACIÓN DE SNR DE SALIDA [dB] FRENTE AL RUIDO (INCISOS 3.5 Y 3.6)")
-    print("=" * 76)
-    print(f"{'SNR entrada':<13} | {'AM (TPE2)':<12} | {'FM s/norm':<12} | {'FM c/norm':<12} | {'FM c/norm + énfasis':<19}")
-    print("-" * 76)
+    s_fm_pre = modular_fm(m_pre_mod, fc=fc_fm, kf=kf_fm, fs=fs_m)
 
-    for snr_in in niveles_snr:
-        rng = np.random.default_rng(42)
-        r_am = sumar_ruido_snr(s_am, snr_in, rng)
+    # 5. Sumar ruido, demodular FM (sin y con normalización) y aplicar de-énfasis
+    rng = np.random.default_rng(semilla)
 
-        rng = np.random.default_rng(42)
-        r_fm = sumar_ruido_snr(s_fm, snr_in, rng)
+    for snr_db in snrs_db:
+        etiqueta = f"{snr_db:g}dB"
+        s_fm_ruido = sumar_ruido(s_fm_pre, snr_db, rng=rng)
 
-        rng = np.random.default_rng(42)
-        r_fm_pre = sumar_ruido_snr(s_fm_pre, snr_in, rng)
+        y_sin_norm = (
+            demodular_fm(
+                s_fm_ruido,
+                fs=fs_m,
+                fc=fc_fm,
+                kf=kf_fm,
+                f_corte=f_corte,
+                normalizar_amplitud=False,
+            )
+            * escala_pre
+        )
+        y_con_norm = (
+            demodular_fm(
+                s_fm_ruido,
+                fs=fs_m,
+                fc=fc_fm,
+                kf=kf_fm,
+                f_corte=f_corte,
+                normalizar_amplitud=True,
+            )
+            * escala_pre
+        )
 
-        # Demodulaciones
-        hat_am = demodular_am(r_am, fc=FC_AM, mu=MU_AM, fs=fs, f_corte=F_CORTE_LP)
-        hat_fm_sin, _, _, _ = demodular_fm(r_fm, fs, kf=KF_FM, normalizar_amplitud=False)
-        hat_fm_con, _, _, _ = demodular_fm(r_fm, fs, kf=KF_FM, normalizar_amplitud=True)
-        hat_fm_pre_raw, _, _, _ = demodular_fm(r_fm_pre, fs, kf=KF_FM, normalizar_amplitud=True)
-        hat_fm_enfasis = lfilter(b_de, a_de, hat_fm_pre_raw)
+        m_hat_sin_norm = lfilter(b_de, a_de, y_sin_norm)
+        m_hat_con_norm = lfilter(b_de, a_de, y_con_norm)
 
-        # Alinear la ganancia de la componente de voz a m(t) para comparar a igual volumen
-        sl_voz = slice(int(0.9 * fs), int(7.4 * fs))
-        def alinear_a_voz(y_est):
-            g = np.dot(m[sl_voz], y_est[sl_voz]) / np.dot(m[sl_voz], m[sl_voz])
-            return y_est / g if g > 0 else y_est
+        guardar_wav(
+            os.path.join(dir_audios_6, f"3_6_fm_pre_de_sin_norm_snr{etiqueta}.wav"),
+            fs_m,
+            m_hat_sin_norm,
+            escala=0.9,
+        )
+        guardar_wav(
+            os.path.join(dir_audios_6, f"3_6_fm_pre_de_con_norm_snr{etiqueta}.wav"),
+            fs_m,
+            m_hat_con_norm,
+            escala=0.9,
+        )
 
-        hat_am = alinear_a_voz(hat_am)
-        hat_fm_sin = alinear_a_voz(hat_fm_sin)
-        hat_fm_con = alinear_a_voz(hat_fm_con)
-        hat_fm_enfasis = alinear_a_voz(hat_fm_enfasis)
-
-        # Guardar todos los WAVs con igual escala de voz (0.5) limitando picos extremos a [-0.98, 0.98]
-        pref = f"snr{snr_in}dB"
-        for nombre_w, sig_w in [
-            (f"{pref}_am.wav", hat_am),
-            (f"{pref}_fm_sin_norm.wav", hat_fm_sin),
-            (f"{pref}_fm_con_norm.wav", hat_fm_con),
-            (f"{pref}_fm_con_enfasis.wav", hat_fm_enfasis),
-        ]:
-            guardar_wav(os.path.join(carp_wav_ruido, nombre_w), fs, np.clip(0.55 * sig_w, -0.98, 0.98), escala=1.0)
-
-        # Métricas cuantitativas
-        s_am_out = medir_snr_salida(m, hat_am, fs)
-        s_fms_out = medir_snr_salida(m, hat_fm_sin, fs)
-        s_fmc_out = medir_snr_salida(m, hat_fm_con, fs)
-        s_fme_out = medir_snr_salida(m, hat_fm_enfasis, fs)
-        print(f"{snr_in:>6d} dB     | {s_am_out:>8.1f} dB  | {s_fms_out:>8.1f} dB  | {s_fmc_out:>8.1f} dB  | {s_fme_out:>12.1f} dB")
-
-        # Guardar espectrogramas individuales en la misma escala absoluta (referida a m(t))
-        if snr_in == snr_grafico:
-            _, _, S_ref = espectrograma_db(m, fs, ventana_ms=40.0)
-            vmax_r = float(np.max(S_ref))
-            vmin_r = vmax_r - 80.0
-
-            señales_plot = [
-                (hat_am, rf"AM con ruido ($\mathrm{{SNR}}={snr_in}\,$dB)", os.path.join(carp_5, "3_5_espectrograma_am.png")),
-                (hat_fm_sin, rf"FM sin normalizar ($\mathrm{{SNR}}={snr_in}\,$dB)", os.path.join(carp_5, "3_5_espectrograma_fm_sin_norm.png")),
-                (hat_fm_con, rf"FM normalizada ($\mathrm{{SNR}}={snr_in}\,$dB)", os.path.join(carp_5, "3_5_espectrograma_fm_con_norm.png")),
-                (hat_fm_enfasis, rf"FM normalizada + énfasis ($\mathrm{{SNR}}={snr_in}\,$dB)", os.path.join(carp_6, "3_6_espectrograma_fm_con_enfasis.png")),
-            ]
-            for sig, tit, ruta_p in señales_plot:
-                f_r, t_r, S_r = espectrograma_db(sig, fs, ventana_ms=40.0)
-                guardar_espectrograma_indiv(
-                    f_r, t_r, S_r, titulo=tit, ruta=ruta_p,
-                    fmax=8000.0, duracion=duracion, vmin=vmin_r, vmax=vmax_r,
-                )
-
-    print("=" * 76)
-    print(f"[3.5 / 3.6] Audios con ruido en: {carp_wav_ruido}")
-    print(f"[3.5 / 3.6] Espectrogramas y sistemas guardados en: {carp_5} y {carp_6}")
-
+    print(f"Gráficos del inciso 6 guardados en: {dir_graficos_6}")
+    print(f"Audios del inciso 6 guardados en: {dir_audios_6} (alpha = {alpha:.4f})")
 
 def main():
-    # Cargar la voz original y la voz FM desde tp3/Ej3/
-    fs, raw_m = leer_audio(os.path.join(DIR_EJ3, "ejc2.wav"))
-    m = normalizar(raw_m)
 
-    _, raw_fm = leer_audio(os.path.join(DIR_EJ3, "voz_fm_fc12kHz_kf5kHz.wav"))
-    s_fm = normalizar(raw_fm)  # Restaura amplitud unitaria exacta de la portadora FM
+    # fs_wav, u = e3_1()
+    # c = e3_2(fs_wav, u)
+    # e, m_hat = e3_3(fs_wav, c)
 
-    # Señal AM del TPE2 (fc = 8 kHz, mu = 0.8) a partir del mismo mensaje m(t)
-    s_am = modular_am(m, fc=FC_AM, mu=MU_AM, fs=fs)
+    # intervalo_tramo = (1.515, 1.520)  # intervalo en segundos (5 ms); ajustalo a gusto
+    # e3_4(fs_wav, u, c, e, m_hat, intervalo=intervalo_tramo)
 
-    incisos_3_1_a_3_4(m, s_fm, fs)
-    incisos_3_5_y_3_6(m, s_fm, s_am, fs)
-    print("\nEjercicio 3 completado exitosamente.")
+    # Inciso 5: ruido en AM y FM (con y sin normalización de amplitud)
+    # e3_5(snrs_db=(30,20,10,0))
 
-
+    # Inciso 6: pre-énfasis y de-énfasis según la Figura 4
+    e3_6(snrs_db=(30, 20, 10, 0), tau=75e-6)
 if __name__ == "__main__":
     main()
